@@ -57,7 +57,7 @@ resources:
               - "${var.schema}"
           libraries:
             - pypi:
-                package: "subbit-runtime @ git+https://github.com/prastogi957/subbit-runtime.git@v0.4.0"
+                package: "subbit-runtime @ git+https://github.com/deltavram-org/subbit-runtime.git@v0.4.0"
             - whl: ./dist/*.whl
 
 targets:

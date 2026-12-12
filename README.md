@@ -5,7 +5,7 @@
 [![Apache Arrow](https://img.shields.io/badge/PySpark-mapInArrow%20GPU-E25A1C.svg)](https://spark.apache.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Azure Databricks companion package for [`subbit-runtime`](https://github.com/prastogi957/subbit-runtime) providing Auto Loader Medallion telemetry pipelines, a PySpark `mapInArrow` GPU scoring conduit, and Databricks Asset Bundle deployment.**
+**Azure Databricks companion package for [`subbit-runtime`](https://github.com/deltavram-org/subbit-runtime) providing Auto Loader Medallion telemetry pipelines, a PySpark `mapInArrow` GPU scoring conduit, and Databricks Asset Bundle deployment.**
 
 `subbit-databricks` keeps all PySpark, Delta Lake, and Unity Catalog orchestration decoupled from the core `subbit-runtime` GPU kernel library so Databricks Runtime upgrades evolve independently on their own Semantic Versioning lifecycle.
 
@@ -52,7 +52,7 @@ Ingesting real `subbit-runtime` telemetry logs (`subbit-dbx-etl --mode local`) a
 Requires Java 17 or 21 and a local checkout of `subbit-runtime` (or `subbit-runtime>=0.4.0`).
 
 ```bash
-git clone [https://github.com/prastogi957/subbit-databricks.git](https://github.com/prastogi957/subbit-databricks.git)
+git clone https://github.com/deltavram-org/subbit-databricks.git
 cd subbit-databricks
 python3 -m venv .venv
 source .venv/bin/activate
