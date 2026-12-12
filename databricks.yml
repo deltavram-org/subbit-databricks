@@ -1,0 +1,68 @@
+bundle:
+  name: subbit-databricks
+
+artifacts:
+  default:
+    type: whl
+    build: python -m build --wheel
+    path: .
+
+variables:
+  catalog:
+    description: Unity Catalog target catalog
+    default: main
+  schema:
+    description: Unity Catalog schema for Bronze/Silver/Gold tables
+    default: subbit_telemetry
+  volume_root:
+    description: Unity Catalog Volume root for JSONL drops and separated Auto Loader checkpoints
+    default: /Volumes/main/subbit_telemetry/artifacts
+  spark_version:
+    description: Azure Databricks GPU ML LTS runtime (17.3.x-gpu-ml-scala2.13 or 18 LTS ML)
+    default: 17.3.x-gpu-ml-scala2.13
+  node_type_id:
+    description: Azure GPU VM SKU
+    default: Standard_NC8as_T4_v3
+
+resources:
+  jobs:
+    subbit_medallion_job:
+      name: "[${bundle.target}] subbit-databricks Medallion ETL"
+      tasks:
+        - task_key: medallion_etl
+          new_cluster:
+            spark_version: ${var.spark_version}
+            node_type_id: ${var.node_type_id}
+            num_workers: 0
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*]
+              spark.python.worker.reuse: "true"
+              spark.task.resource.gpu.amount: "1"
+            custom_tags:
+              ResourceClass: SingleNode
+          python_wheel_task:
+            package_name: subbit_databricks
+            entry_point: subbit-dbx-etl
+            parameters:
+              - "--mode"
+              - "autoloader"
+              - "--bronze-root"
+              - "${var.volume_root}/bronze"
+              - "--checkpoint-root"
+              - "${var.volume_root}/_checkpoints"
+              - "--catalog"
+              - "${var.catalog}"
+              - "--schema"
+              - "${var.schema}"
+          libraries:
+            - pypi:
+                package: "subbit-runtime @ git+https://github.com/prastogi957/subbit-runtime.git@v0.4.0"
+            - whl: ./dist/*.whl
+
+targets:
+  dev:
+    mode: development
+    default: true
+  prod:
+    mode: production
