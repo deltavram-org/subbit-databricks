@@ -2,6 +2,17 @@
 
 All notable changes to `subbit-databricks` are documented in this file.
 
+## [0.2.0] - 2026-12-25
+
+### Added
+- **DeltaVRAM Medallion Stage (`deltavram_stream_runs`):** Added Bronze -> Silver (`quarantine_rate_pct` and `run_id` deduplication) -> Gold (`gold_deltavram_run_summary` aggregating throughput, peak VRAM, wattage, and energy efficiency per pipeline and mode).
+- **Selective Stream Ingestion (`--streams`):** Added `--streams` CLI flag and validation (`parse_streams_arg`) so Auto Loader jobs can ingest individual telemetry streams (e.g., `deltavram_stream_runs`) without requiring empty placeholder directories.
+- **Decoupled Databricks Asset Bundle (`databricks.yml`):** Separated CPU-only Medallion ETL (`subbit_medallion_job`, `Standard_DS3_v2`, `17.3.x-scala2.13`) from GPU ML compute (`deltavram_closed_loop_job` 2-task DAG: GPU `deltavram score` pinned to `deltavram@v0.2.0` -> CPU `ingest_deltavram_telemetry`).
+- **Standalone CI Coverage:** Added `tests/test_deltavram_medallion.py` (idempotent re-run & deduplication checks) and `tests/test_bundle_config.py` (YAML bundle contract and `--streams` validation).
+
+### Fixed
+- **Deterministic Pre-Merge Deduplication:** Added `_dedup_for_merge()` in `_upsert_delta()` using `ROW_NUMBER()` ordered by `timestamp_utc DESC`, preventing `DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE` errors on idempotent re-runs with duplicate source keys.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added

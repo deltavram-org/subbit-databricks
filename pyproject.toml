@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "subbit-databricks"
-version = "0.1.0"
+version = "0.2.0"
 description = "Azure Databricks Auto Loader Medallion ETL and PySpark Arrow-to-GPU conduit for subbit-runtime"
 readme = "README.md"
 requires-python = ">=3.10"

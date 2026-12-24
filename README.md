@@ -30,7 +30,7 @@ flowchart LR
 
 | `subbit-databricks` | `subbit-runtime` | Azure Databricks Runtime (DBR) | Local Dev Stack Verified |
 |---|---|---|---|
-| `0.1.x` | `0.4.x` – `0.5.x` | DBR 17.3 LTS (`17.3.x-scala2.13` CPU ETL / `17.3.x-gpu-ml-scala2.13` GPU ML) | PySpark 4.1.4 + Delta Lake 4.4.1 + RTX 3050 (WSL2) |
+| `0.2.x` | `0.4.x` – `0.5.x` | DBR 17.3 LTS (`17.3.x-scala2.13` CPU ETL / `17.3.x-gpu-ml-scala2.13` GPU ML) | PySpark 4.1.4 + Delta Lake 4.4.1 + RTX 3050 (WSL2) |
 
 ## Key Components
 
