@@ -79,6 +79,17 @@ def _ingest_bronze_autoloader(
     query.awaitTermination()
     return spark.table(target_table)
 
+def _dedup_for_merge(df: DataFrame, merge_keys: list[str]) -> DataFrame:
+    """Guarantee at most one source row per merge key so Delta MERGE is always deterministic."""
+    if "timestamp_utc" in df.columns:
+        w = Window.partitionBy(*merge_keys).orderBy(F.col("timestamp_utc").desc_nulls_last())
+        return (
+            df.withColumn("_merge_rn", F.row_number().over(w))
+            .filter(F.col("_merge_rn") == 1)
+            .drop("_merge_rn")
+        )
+    return df.dropDuplicates(merge_keys)
+
 
 def _upsert_delta(
     spark: SparkSession,
@@ -88,9 +99,10 @@ def _upsert_delta(
     is_table: bool,
 ) -> None:
     """Idempotently merge into an existing Delta path/table, or create it on first run."""
+    source_df = _dedup_for_merge(df, merge_keys)
     exists = spark.catalog.tableExists(target) if is_table else DeltaTable.isDeltaTable(spark, target)
     if not exists:
-        writer = df.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
+        writer = source_df.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
         if is_table:
             writer.saveAsTable(target)
         else:
@@ -101,12 +113,11 @@ def _upsert_delta(
     cond = " AND ".join(f"t.`{k}` = s.`{k}`" for k in merge_keys)
     (
         delta_tbl.alias("t")
-        .merge(df.alias("s"), cond)
+        .merge(source_df.alias("s"), cond)
         .whenMatchedUpdateAll()
         .whenNotMatchedInsertAll()
         .execute()
     )
-
 
 def _overwrite_delta(df: DataFrame, target: str, is_table: bool) -> None:
     writer = df.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
@@ -265,6 +276,75 @@ def build_silver_e2e_decode(bronze_df: DataFrame) -> DataFrame:
     )
 
 
+def _extract_extra_str(df: DataFrame, field_name: str, fallback: F.Column) -> F.Column:
+    """Safely extract a string field from the optional `extra` JSON struct."""
+    if "extra" in df.columns:
+        extra_type = df.schema["extra"].dataType
+        if hasattr(extra_type, "fieldNames") and field_name in extra_type.fieldNames():
+            return F.coalesce(F.col(f"extra.{field_name}").cast("string"), fallback)
+    return fallback
+
+
+def build_silver_deltavram_runs(bronze_df: DataFrame) -> DataFrame:
+    """Deduplicate DeltaVRAM train/score runs by run_id and derive throughput, energy, and data-quality metrics."""
+    w_latest = Window.partitionBy("run_id").orderBy(F.col("timestamp_utc").desc())
+    df = (
+        bronze_df.filter(F.col("run_id").isNotNull())
+        .withColumn("_rn", F.row_number().over(w_latest))
+        .filter(F.col("_rn") == 1)
+        .drop("_rn")
+    )
+
+    for int_col in ("rows", "skipped_rows", "batches", "start_version", "end_version"):
+        if int_col in df.columns:
+            df = df.withColumn(int_col, F.col(int_col).cast("long"))
+        else:
+            df = df.withColumn(int_col, F.lit(0).cast("long"))
+
+    for dbl_col in (
+        "wall_ms",
+        "rows_per_sec",
+        "peak_vram_mb",
+        "avg_power_watts",
+        "max_power_watts",
+        "energy_joules",
+        "rows_per_joule",
+    ):
+        if dbl_col in df.columns:
+            df = df.withColumn(dbl_col, F.col(dbl_col).cast("double"))
+        else:
+            df = df.withColumn(dbl_col, F.lit(None).cast("double"))
+
+    df = (
+        df.withColumn("pipeline_name", _extract_extra_str(df, "pipeline_name", F.lit("default")))
+        .withColumn("stage", _extract_extra_str(df, "stage", F.col("mode").cast("string")))
+        .withColumn("compression", _extract_extra_str(df, "compression", F.lit("unspecified")))
+    )
+
+    total_seen = F.coalesce(F.col("rows"), F.lit(0)) + F.coalesce(F.col("skipped_rows"), F.lit(0))
+    return df.withColumn(
+        "quarantine_rate_pct",
+        F.when(total_seen > 0, F.round(F.coalesce(F.col("skipped_rows"), F.lit(0)) * 100.0 / total_seen, 4))
+        .otherwise(F.lit(0.0)),
+    )
+
+
+def build_gold_deltavram_run_summary(silver_df: DataFrame) -> DataFrame:
+    """Aggregate throughput, peak VRAM, quarantine rate, and energy efficiency per pipeline & mode."""
+    return silver_df.groupBy("pipeline_name", "gpu_name", "mode", "read_engine", "compression").agg(
+        F.count("*").alias("run_count"),
+        F.sum("rows").alias("total_rows"),
+        F.sum("skipped_rows").alias("total_skipped_rows"),
+        F.round(F.avg("quarantine_rate_pct"), 4).alias("avg_quarantine_rate_pct"),
+        F.round(F.avg("rows_per_sec"), 2).alias("avg_rows_per_sec"),
+        F.round(F.max("peak_vram_mb"), 3).alias("max_peak_vram_mb"),
+        F.round(F.avg("avg_power_watts"), 2).alias("avg_power_watts"),
+        F.round(F.sum("energy_joules"), 4).alias("total_energy_joules"),
+        F.round(F.avg("rows_per_joule"), 2).alias("avg_rows_per_joule"),
+        F.max("timestamp_utc").alias("last_run_utc"),
+    )
+
+
 def run_medallion_pipeline(
     spark: SparkSession,
     mode: str,
@@ -388,6 +468,45 @@ def run_medallion_pipeline(
         )
         counts["silver_e2e_decode_benchmarks"] = silver_e2e_read.count()
 
+    # 4. DeltaVRAM train & incremental scoring runs -> Bronze + Silver + Gold Run Summary
+    if is_uc:
+        src = f"{str(bronze_root).rstrip('/')}/deltavram_stream_runs"
+        ckpt = f"{str(checkpoint_root).rstrip('/')}/bronze_deltavram_stream_runs"
+        sch = f"{str(checkpoint_root).rstrip('/')}/_schemas/bronze_deltavram_stream_runs"
+        bronze_dv = _ingest_bronze_autoloader(
+            spark, src, _dest("bronze", "deltavram_stream_runs"), ckpt, sch
+        )
+    else:
+        local_src = _resolve_local_source(bronze_base, "deltavram_stream_runs")
+        bronze_dv = _read_bronze_local(spark, local_src) if local_src else None
+        if bronze_dv is not None:
+            _upsert_delta(
+                spark,
+                bronze_dv,
+                _dest("bronze", "deltavram_stream_runs"),
+                ["run_id"],
+                is_table=False,
+            )
+
+    if bronze_dv is not None and bronze_dv.head(1):
+        silver_dv = build_silver_deltavram_runs(bronze_dv)
+        _upsert_delta(
+            spark,
+            silver_dv,
+            _dest("silver", "deltavram_stream_runs"),
+            ["run_id"],
+            is_table=is_uc,
+        )
+        silver_dv_read = (
+            spark.table(_dest("silver", "deltavram_stream_runs"))
+            if is_uc
+            else spark.read.format("delta").load(_dest("silver", "deltavram_stream_runs"))
+        )
+        gold_summary = build_gold_deltavram_run_summary(silver_dv_read)
+        _overwrite_delta(gold_summary, _dest("gold", "deltavram_run_summary"), is_table=is_uc)
+        counts["silver_deltavram_stream_runs"] = silver_dv_read.count()
+        counts["gold_deltavram_run_summary"] = gold_summary.count()
+
     return counts
 
 
@@ -440,6 +559,13 @@ def main() -> None:
                         "decode_tok_s",
                         "vram_allocated_mb",
                     )
+                    .show(truncate=False)
+                )
+            if "gold_deltavram_run_summary" in counts:
+                print("\n--- gold_deltavram_run_summary ---")
+                (
+                    spark.read.format("delta")
+                    .load(str(root / "gold" / "deltavram_run_summary"))
                     .show(truncate=False)
                 )
     finally:
