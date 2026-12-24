@@ -15,14 +15,29 @@ variables:
     description: Unity Catalog schema for Bronze/Silver/Gold tables
     default: subbit_telemetry
   volume_root:
-    description: Unity Catalog Volume root for JSONL drops and separated Auto Loader checkpoints
+    description: Unity Catalog Volume root for JSONL drops, configs, and separated Auto Loader checkpoints
     default: /Volumes/main/subbit_telemetry/artifacts
-  spark_version:
-    description: Azure Databricks GPU ML LTS runtime (17.3.x-gpu-ml-scala2.13 or 18 LTS ML)
+  pipeline_config_path:
+    description: Path to DeltaVRAM pipeline.yaml inside the Unity Catalog Volume
+    default: /Volumes/main/subbit_telemetry/artifacts/configs/pipeline.yaml
+  etl_spark_version:
+    description: CPU LTS runtime for Bronze/Silver/Gold Auto Loader Medallion ETL
+    default: 16.4.x-scala2.12
+  etl_node_type_id:
+    description: Azure CPU VM SKU for Medallion ETL
+    default: Standard_DS3_v2
+  gpu_spark_version:
+    description: Azure Databricks GPU ML LTS runtime for DeltaVRAM + subbit-runtime workloads
     default: 17.3.x-gpu-ml-scala2.13
-  node_type_id:
-    description: Azure GPU VM SKU
+  gpu_node_type_id:
+    description: Azure GPU VM SKU for DeltaVRAM + subbit-runtime workloads
     default: Standard_NC8as_T4_v3
+  subbit_runtime_pkg:
+    description: Installable package spec for subbit-runtime
+    default: "subbit-runtime @ git+https://github.com/deltavram-org/subbit-runtime.git@v0.4.0"
+  deltavram_pkg:
+    description: Installable package spec for deltavram
+    default: "deltavram @ git+https://github.com/deltavram-org/deltavram.git@main"
 
 resources:
   jobs:
@@ -31,14 +46,12 @@ resources:
       tasks:
         - task_key: medallion_etl
           new_cluster:
-            spark_version: ${var.spark_version}
-            node_type_id: ${var.node_type_id}
+            spark_version: ${var.etl_spark_version}
+            node_type_id: ${var.etl_node_type_id}
             num_workers: 0
             spark_conf:
               spark.databricks.cluster.profile: singleNode
               spark.master: local[*]
-              spark.python.worker.reuse: "true"
-              spark.task.resource.gpu.amount: "1"
             custom_tags:
               ResourceClass: SingleNode
           python_wheel_task:
@@ -47,6 +60,8 @@ resources:
             parameters:
               - "--mode"
               - "autoloader"
+              - "--streams"
+              - "all"
               - "--bronze-root"
               - "${var.volume_root}/bronze"
               - "--checkpoint-root"
@@ -56,8 +71,64 @@ resources:
               - "--schema"
               - "${var.schema}"
           libraries:
+            - whl: ./dist/*.whl
+
+    deltavram_closed_loop_job:
+      name: "[${bundle.target}] DeltaVRAM GPU Scoring + Medallion ETL"
+      tasks:
+        - task_key: deltavram_score
+          new_cluster:
+            spark_version: ${var.gpu_spark_version}
+            node_type_id: ${var.gpu_node_type_id}
+            num_workers: 0
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*]
+              spark.python.worker.reuse: "true"
+              spark.task.resource.gpu.amount: "1"
+            custom_tags:
+              ResourceClass: SingleNode
+          python_wheel_task:
+            package_name: deltavram
+            entry_point: deltavram
+            parameters:
+              - "score"
+              - "${var.pipeline_config_path}"
+          libraries:
             - pypi:
-                package: "subbit-runtime @ git+https://github.com/deltavram-org/subbit-runtime.git@v0.4.0"
+                package: "${var.subbit_runtime_pkg}"
+            - pypi:
+                package: "${var.deltavram_pkg}"
+
+        - task_key: ingest_deltavram_telemetry
+          depends_on:
+            - task_key: deltavram_score
+          new_cluster:
+            spark_version: ${var.etl_spark_version}
+            node_type_id: ${var.etl_node_type_id}
+            num_workers: 0
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*]
+            custom_tags:
+              ResourceClass: SingleNode
+          python_wheel_task:
+            package_name: subbit_databricks
+            entry_point: subbit-dbx-etl
+            parameters:
+              - "--mode"
+              - "autoloader"
+              - "--streams"
+              - "deltavram_stream_runs"
+              - "--bronze-root"
+              - "${var.volume_root}/bronze"
+              - "--checkpoint-root"
+              - "${var.volume_root}/_checkpoints"
+              - "--catalog"
+              - "${var.catalog}"
+              - "--schema"
+              - "${var.schema}"
+          libraries:
             - whl: ./dist/*.whl
 
 targets:

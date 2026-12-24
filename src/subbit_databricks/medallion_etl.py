@@ -9,6 +9,24 @@ from delta.tables import DeltaTable
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
+ALL_STREAMS: tuple[str, ...] = (
+    "hf_ptq_runs",
+    "kernel_layer_benchmarks",
+    "e2e_decode_benchmarks",
+    "deltavram_stream_runs",
+)
+
+
+def parse_streams_arg(raw: str | None) -> tuple[str, ...]:
+    """Parse a comma-separated --streams CLI value into a validated stream tuple."""
+    if raw is None or raw.strip().lower() in ("", "all"):
+        return ALL_STREAMS
+    selected = tuple(s.strip() for s in raw.split(",") if s.strip())
+    unknown = [s for s in selected if s not in ALL_STREAMS]
+    if unknown:
+        raise ValueError(f"Unknown stream(s): {unknown}. Expected subset of {ALL_STREAMS}.")
+    return selected
+
 
 def create_local_delta_spark(app_name: str = "subbit-databricks-local", threads: int = 2) -> SparkSession:
     """Create a local PySpark + Delta Lake session wired to the active virtualenv Python."""
@@ -79,6 +97,7 @@ def _ingest_bronze_autoloader(
     query.awaitTermination()
     return spark.table(target_table)
 
+
 def _dedup_for_merge(df: DataFrame, merge_keys: list[str]) -> DataFrame:
     """Guarantee at most one source row per merge key so Delta MERGE is always deterministic."""
     if "timestamp_utc" in df.columns:
@@ -118,6 +137,7 @@ def _upsert_delta(
         .whenNotMatchedInsertAll()
         .execute()
     )
+
 
 def _overwrite_delta(df: DataFrame, target: str, is_table: bool) -> None:
     writer = df.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
@@ -353,8 +373,14 @@ def run_medallion_pipeline(
     checkpoint_root: str | Path | None = None,
     catalog: str = "main",
     schema: str = "subbit_telemetry",
+    streams: tuple[str, ...] | None = None,
 ) -> dict[str, int]:
-    """Execute Bronze -> Silver -> Gold Medallion ETL for all present telemetry record types."""
+    """Execute Bronze -> Silver -> Gold Medallion ETL for selected telemetry record types."""
+    active_streams = set(ALL_STREAMS if streams is None else streams)
+    unknown = active_streams - set(ALL_STREAMS)
+    if unknown:
+        raise ValueError(f"Unknown stream(s): {sorted(unknown)}. Expected subset of {ALL_STREAMS}.")
+
     is_uc = mode == "autoloader"
     bronze_base = Path(bronze_root)
     counts: dict[str, int] = {}
@@ -371,141 +397,149 @@ def run_medallion_pipeline(
         return str(Path(lakehouse_root) / layer / name)
 
     # 1. Hugging Face PTQ runs -> Silver + Gold Pareto
-    if is_uc:
-        src = f"{str(bronze_root).rstrip('/')}/hf_ptq_runs"
-        ckpt = f"{str(checkpoint_root).rstrip('/')}/bronze_hf_ptq_runs"
-        sch = f"{str(checkpoint_root).rstrip('/')}/_schemas/bronze_hf_ptq_runs"
-        bronze_ptq = _ingest_bronze_autoloader(spark, src, _dest("bronze", "hf_ptq_runs"), ckpt, sch)
-    else:
-        local_src = _resolve_local_source(bronze_base, "hf_ptq_runs")
-        bronze_ptq = _read_bronze_local(spark, local_src) if local_src else None
-        if bronze_ptq is not None:
-            _upsert_delta(spark, bronze_ptq, _dest("bronze", "hf_ptq_runs"), ["run_id"], is_table=False)
+    if "hf_ptq_runs" in active_streams:
+        if is_uc:
+            src = f"{str(bronze_root).rstrip('/')}/hf_ptq_runs"
+            ckpt = f"{str(checkpoint_root).rstrip('/')}/bronze_hf_ptq_runs"
+            sch = f"{str(checkpoint_root).rstrip('/')}/_schemas/bronze_hf_ptq_runs"
+            bronze_ptq = _ingest_bronze_autoloader(spark, src, _dest("bronze", "hf_ptq_runs"), ckpt, sch)
+        else:
+            local_src = _resolve_local_source(bronze_base, "hf_ptq_runs")
+            bronze_ptq = _read_bronze_local(spark, local_src) if local_src else None
+            if bronze_ptq is not None:
+                _upsert_delta(spark, bronze_ptq, _dest("bronze", "hf_ptq_runs"), ["run_id"], is_table=False)
 
-    if bronze_ptq is not None and bronze_ptq.head(1):
-        silver_ptq = build_silver_hf_ptq(bronze_ptq)
-        _upsert_delta(spark, silver_ptq, _dest("silver", "hf_ptq_runs"), ["run_id"], is_table=is_uc)
-        silver_read = (
-            spark.table(_dest("silver", "hf_ptq_runs"))
-            if is_uc
-            else spark.read.format("delta").load(_dest("silver", "hf_ptq_runs"))
-        )
-        gold_pareto = build_gold_ptq_pareto(silver_read)
-        _overwrite_delta(gold_pareto, _dest("gold", "ptq_pareto"), is_table=is_uc)
-        counts["silver_hf_ptq_runs"] = silver_read.count()
-        counts["gold_ptq_pareto"] = gold_pareto.count()
+        if bronze_ptq is not None and bronze_ptq.head(1):
+            silver_ptq = build_silver_hf_ptq(bronze_ptq)
+            _upsert_delta(spark, silver_ptq, _dest("silver", "hf_ptq_runs"), ["run_id"], is_table=is_uc)
+            silver_read = (
+                spark.table(_dest("silver", "hf_ptq_runs"))
+                if is_uc
+                else spark.read.format("delta").load(_dest("silver", "hf_ptq_runs"))
+            )
+            gold_pareto = build_gold_ptq_pareto(silver_read)
+            _overwrite_delta(gold_pareto, _dest("gold", "ptq_pareto"), is_table=is_uc)
+            counts["silver_hf_ptq_runs"] = silver_read.count()
+            counts["gold_ptq_pareto"] = gold_pareto.count()
 
     # 2. Kernel layer benchmarks -> Silver + Gold Regressions
-    if is_uc:
-        src = f"{str(bronze_root).rstrip('/')}/kernel_layer_benchmarks"
-        ckpt = f"{str(checkpoint_root).rstrip('/')}/bronze_kernel_layer_benchmarks"
-        sch = f"{str(checkpoint_root).rstrip('/')}/_schemas/bronze_kernel_layer_benchmarks"
-        bronze_kern = _ingest_bronze_autoloader(spark, src, _dest("bronze", "kernel_layer_benchmarks"), ckpt, sch)
-    else:
-        local_src = _resolve_local_source(bronze_base, "kernel_layer_benchmarks")
-        bronze_kern = _normalize_kernel_df(_read_bronze_local(spark, local_src)) if local_src else None
-        if bronze_kern is not None:
+    if "kernel_layer_benchmarks" in active_streams:
+        if is_uc:
+            src = f"{str(bronze_root).rstrip('/')}/kernel_layer_benchmarks"
+            ckpt = f"{str(checkpoint_root).rstrip('/')}/bronze_kernel_layer_benchmarks"
+            sch = f"{str(checkpoint_root).rstrip('/')}/_schemas/bronze_kernel_layer_benchmarks"
+            bronze_kern = _ingest_bronze_autoloader(
+                spark, src, _dest("bronze", "kernel_layer_benchmarks"), ckpt, sch
+            )
+        else:
+            local_src = _resolve_local_source(bronze_base, "kernel_layer_benchmarks")
+            bronze_kern = _normalize_kernel_df(_read_bronze_local(spark, local_src)) if local_src else None
+            if bronze_kern is not None:
+                _upsert_delta(
+                    spark,
+                    bronze_kern,
+                    _dest("bronze", "kernel_layer_benchmarks"),
+                    ["run_id", "layer_label", "method"],
+                    is_table=False,
+                )
+
+        if bronze_kern is not None and bronze_kern.head(1):
+            silver_kern = build_silver_kernel_benchmarks(bronze_kern)
             _upsert_delta(
                 spark,
-                bronze_kern,
-                _dest("bronze", "kernel_layer_benchmarks"),
+                silver_kern,
+                _dest("silver", "kernel_layer_benchmarks"),
                 ["run_id", "layer_label", "method"],
-                is_table=False,
+                is_table=is_uc,
             )
-
-    if bronze_kern is not None and bronze_kern.head(1):
-        silver_kern = build_silver_kernel_benchmarks(bronze_kern)
-        _upsert_delta(
-            spark,
-            silver_kern,
-            _dest("silver", "kernel_layer_benchmarks"),
-            ["run_id", "layer_label", "method"],
-            is_table=is_uc,
-        )
-        silver_k_read = (
-            spark.table(_dest("silver", "kernel_layer_benchmarks"))
-            if is_uc
-            else spark.read.format("delta").load(_dest("silver", "kernel_layer_benchmarks"))
-        )
-        gold_reg = build_gold_kernel_regressions(silver_k_read)
-        _overwrite_delta(gold_reg, _dest("gold", "kernel_regressions"), is_table=is_uc)
-        counts["silver_kernel_layer_benchmarks"] = silver_k_read.count()
-        counts["gold_kernel_regressions"] = gold_reg.count()
+            silver_k_read = (
+                spark.table(_dest("silver", "kernel_layer_benchmarks"))
+                if is_uc
+                else spark.read.format("delta").load(_dest("silver", "kernel_layer_benchmarks"))
+            )
+            gold_reg = build_gold_kernel_regressions(silver_k_read)
+            _overwrite_delta(gold_reg, _dest("gold", "kernel_regressions"), is_table=is_uc)
+            counts["silver_kernel_layer_benchmarks"] = silver_k_read.count()
+            counts["gold_kernel_regressions"] = gold_reg.count()
 
     # 3. End-to-end decode benchmarks -> Bronze + Silver
-    if is_uc:
-        src = f"{str(bronze_root).rstrip('/')}/e2e_decode_benchmarks"
-        ckpt = f"{str(checkpoint_root).rstrip('/')}/bronze_e2e_decode_benchmarks"
-        sch = f"{str(checkpoint_root).rstrip('/')}/_schemas/bronze_e2e_decode_benchmarks"
-        bronze_e2e = _ingest_bronze_autoloader(spark, src, _dest("bronze", "e2e_decode_benchmarks"), ckpt, sch)
-    else:
-        local_src = _resolve_local_source(bronze_base, "e2e_decode_benchmarks")
-        bronze_e2e = _read_bronze_local(spark, local_src) if local_src else None
-        if bronze_e2e is not None:
-            if "cuda_graph" not in bronze_e2e.columns:
-                bronze_e2e = bronze_e2e.withColumn("cuda_graph", F.lit(False))
+    if "e2e_decode_benchmarks" in active_streams:
+        if is_uc:
+            src = f"{str(bronze_root).rstrip('/')}/e2e_decode_benchmarks"
+            ckpt = f"{str(checkpoint_root).rstrip('/')}/bronze_e2e_decode_benchmarks"
+            sch = f"{str(checkpoint_root).rstrip('/')}/_schemas/bronze_e2e_decode_benchmarks"
+            bronze_e2e = _ingest_bronze_autoloader(
+                spark, src, _dest("bronze", "e2e_decode_benchmarks"), ckpt, sch
+            )
+        else:
+            local_src = _resolve_local_source(bronze_base, "e2e_decode_benchmarks")
+            bronze_e2e = _read_bronze_local(spark, local_src) if local_src else None
+            if bronze_e2e is not None:
+                if "cuda_graph" not in bronze_e2e.columns:
+                    bronze_e2e = bronze_e2e.withColumn("cuda_graph", F.lit(False))
+                _upsert_delta(
+                    spark,
+                    bronze_e2e,
+                    _dest("bronze", "e2e_decode_benchmarks"),
+                    ["run_id", "cuda_graph"],
+                    is_table=False,
+                )
+
+        if bronze_e2e is not None and bronze_e2e.head(1):
+            silver_e2e = build_silver_e2e_decode(bronze_e2e)
             _upsert_delta(
                 spark,
-                bronze_e2e,
-                _dest("bronze", "e2e_decode_benchmarks"),
+                silver_e2e,
+                _dest("silver", "e2e_decode_benchmarks"),
                 ["run_id", "cuda_graph"],
-                is_table=False,
+                is_table=is_uc,
             )
-
-    if bronze_e2e is not None and bronze_e2e.head(1):
-        silver_e2e = build_silver_e2e_decode(bronze_e2e)
-        _upsert_delta(
-            spark,
-            silver_e2e,
-            _dest("silver", "e2e_decode_benchmarks"),
-            ["run_id", "cuda_graph"],
-            is_table=is_uc,
-        )
-        silver_e2e_read = (
-            spark.table(_dest("silver", "e2e_decode_benchmarks"))
-            if is_uc
-            else spark.read.format("delta").load(_dest("silver", "e2e_decode_benchmarks"))
-        )
-        counts["silver_e2e_decode_benchmarks"] = silver_e2e_read.count()
+            silver_e2e_read = (
+                spark.table(_dest("silver", "e2e_decode_benchmarks"))
+                if is_uc
+                else spark.read.format("delta").load(_dest("silver", "e2e_decode_benchmarks"))
+            )
+            counts["silver_e2e_decode_benchmarks"] = silver_e2e_read.count()
 
     # 4. DeltaVRAM train & incremental scoring runs -> Bronze + Silver + Gold Run Summary
-    if is_uc:
-        src = f"{str(bronze_root).rstrip('/')}/deltavram_stream_runs"
-        ckpt = f"{str(checkpoint_root).rstrip('/')}/bronze_deltavram_stream_runs"
-        sch = f"{str(checkpoint_root).rstrip('/')}/_schemas/bronze_deltavram_stream_runs"
-        bronze_dv = _ingest_bronze_autoloader(
-            spark, src, _dest("bronze", "deltavram_stream_runs"), ckpt, sch
-        )
-    else:
-        local_src = _resolve_local_source(bronze_base, "deltavram_stream_runs")
-        bronze_dv = _read_bronze_local(spark, local_src) if local_src else None
-        if bronze_dv is not None:
+    if "deltavram_stream_runs" in active_streams:
+        if is_uc:
+            src = f"{str(bronze_root).rstrip('/')}/deltavram_stream_runs"
+            ckpt = f"{str(checkpoint_root).rstrip('/')}/bronze_deltavram_stream_runs"
+            sch = f"{str(checkpoint_root).rstrip('/')}/_schemas/bronze_deltavram_stream_runs"
+            bronze_dv = _ingest_bronze_autoloader(
+                spark, src, _dest("bronze", "deltavram_stream_runs"), ckpt, sch
+            )
+        else:
+            local_src = _resolve_local_source(bronze_base, "deltavram_stream_runs")
+            bronze_dv = _read_bronze_local(spark, local_src) if local_src else None
+            if bronze_dv is not None:
+                _upsert_delta(
+                    spark,
+                    bronze_dv,
+                    _dest("bronze", "deltavram_stream_runs"),
+                    ["run_id"],
+                    is_table=False,
+                )
+
+        if bronze_dv is not None and bronze_dv.head(1):
+            silver_dv = build_silver_deltavram_runs(bronze_dv)
             _upsert_delta(
                 spark,
-                bronze_dv,
-                _dest("bronze", "deltavram_stream_runs"),
+                silver_dv,
+                _dest("silver", "deltavram_stream_runs"),
                 ["run_id"],
-                is_table=False,
+                is_table=is_uc,
             )
-
-    if bronze_dv is not None and bronze_dv.head(1):
-        silver_dv = build_silver_deltavram_runs(bronze_dv)
-        _upsert_delta(
-            spark,
-            silver_dv,
-            _dest("silver", "deltavram_stream_runs"),
-            ["run_id"],
-            is_table=is_uc,
-        )
-        silver_dv_read = (
-            spark.table(_dest("silver", "deltavram_stream_runs"))
-            if is_uc
-            else spark.read.format("delta").load(_dest("silver", "deltavram_stream_runs"))
-        )
-        gold_summary = build_gold_deltavram_run_summary(silver_dv_read)
-        _overwrite_delta(gold_summary, _dest("gold", "deltavram_run_summary"), is_table=is_uc)
-        counts["silver_deltavram_stream_runs"] = silver_dv_read.count()
-        counts["gold_deltavram_run_summary"] = gold_summary.count()
+            silver_dv_read = (
+                spark.table(_dest("silver", "deltavram_stream_runs"))
+                if is_uc
+                else spark.read.format("delta").load(_dest("silver", "deltavram_stream_runs"))
+            )
+            gold_summary = build_gold_deltavram_run_summary(silver_dv_read)
+            _overwrite_delta(gold_summary, _dest("gold", "deltavram_run_summary"), is_table=is_uc)
+            counts["silver_deltavram_stream_runs"] = silver_dv_read.count()
+            counts["gold_deltavram_run_summary"] = gold_summary.count()
 
     return counts
 
@@ -513,6 +547,11 @@ def run_medallion_pipeline(
 def main() -> None:
     parser = argparse.ArgumentParser(description="subbit-databricks Bronze/Silver/Gold Medallion ETL")
     parser.add_argument("--mode", choices=["local", "autoloader"], default="local")
+    parser.add_argument(
+        "--streams",
+        default="all",
+        help="Comma-separated streams to ingest (default: all)",
+    )
     parser.add_argument("--bronze-root", required=True, help="Directory or Unity Catalog Volume root with JSONL telemetry")
     parser.add_argument("--lakehouse-root", default="local_lakehouse", help="Local Delta output directory (--mode local)")
     parser.add_argument("--checkpoint-root", default=None, help="Separated Auto Loader checkpoint root (--mode autoloader)")
@@ -534,6 +573,7 @@ def main() -> None:
             checkpoint_root=args.checkpoint_root,
             catalog=args.catalog,
             schema=args.schema,
+            streams=parse_streams_arg(args.streams),
         )
         print("Medallion ETL complete:", counts)
         if args.mode == "local":

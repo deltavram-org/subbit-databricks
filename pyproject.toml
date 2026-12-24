@@ -21,10 +21,12 @@ local = [
     "pyspark>=4.0.0,<4.2.0",
     "delta-spark>=4.1.0,<4.5.0",
     "pandas>=2.2.0",
+    "pyyaml>=6.0",
     "pytest>=8.0.0",
     "ruff>=0.8.0",
     "build>=1.2.0",
 ]
+
 
 [project.scripts]
 subbit-dbx-etl = "subbit_databricks.medallion_etl:main"
