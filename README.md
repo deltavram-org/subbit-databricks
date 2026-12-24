@@ -1,5 +1,6 @@
 # subbit-databricks
 
+[![CI](https://github.com/deltavram-org/subbit-databricks/actions/workflows/ci.yml/badge.svg)](https://github.com/deltavram-org/subbit-databricks/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Delta Lake](https://img.shields.io/badge/Delta%20Lake-Medallion%20ETL-00ADD8.svg)](https://delta.io/)
 [![Apache Arrow](https://img.shields.io/badge/PySpark-mapInArrow%20GPU-E25A1C.svg)](https://spark.apache.org/)

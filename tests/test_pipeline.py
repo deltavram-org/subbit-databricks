@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 import torch
 import torch.nn as nn
-
 from subbit.layers import FactorizedBinaryLinear
 from subbit.telemetry import emit_telemetry_record
+
 from subbit_databricks.arrow_conduit import save_packed_linear, score_dataframe_arrow_gpu
 from subbit_databricks.medallion_etl import create_local_delta_spark, run_medallion_pipeline
 

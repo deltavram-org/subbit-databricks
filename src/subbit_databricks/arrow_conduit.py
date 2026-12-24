@@ -11,7 +11,6 @@ import torch
 from pyspark.sql import DataFrame
 from pyspark.sql.types import ArrayType, DoubleType, FloatType, LongType, StructField, StructType
 from safetensors.torch import load_file, save_file
-
 from subbit.layers import FactorizedBinaryLinear
 
 # Worker-local VRAM cache: persists across partitions when spark.python.worker.reuse=true

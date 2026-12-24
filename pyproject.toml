@@ -22,6 +22,7 @@ local = [
     "delta-spark>=4.1.0,<4.5.0",
     "pandas>=2.2.0",
     "pytest>=8.0.0",
+    "ruff>=0.8.0",
     "build>=1.2.0",
 ]
 
@@ -33,3 +34,11 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]
