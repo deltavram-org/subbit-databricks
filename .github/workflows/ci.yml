@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
@@ -29,7 +36,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch
           pip install "git+https://github.com/deltavram-org/subbit-runtime.git"
-          pip install "pyspark>=4.0.0,<4.2.0" "delta-spark>=4.1.0,<4.5.0" pyarrow pandas safetensors pytest ruff
+          pip install "pyspark>=4.0.0,<4.2.0" "delta-spark>=4.1.0,<4.5.0" pyarrow pandas pyyaml safetensors pytest ruff build
           pip install -e . --no-deps
 
       - name: Lint with Ruff
@@ -37,3 +44,9 @@ jobs:
 
       - name: Run unit tests
         run: pytest -v
+
+      - name: Verify wheel build
+        run: |
+          rm -rf dist
+          python -m build --wheel
+          ls -lh dist/*.whl
