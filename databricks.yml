@@ -34,10 +34,10 @@ variables:
     default: Standard_NC8as_T4_v3
   subbit_runtime_pkg:
     description: Installable package spec for subbit-runtime
-    default: "subbit-runtime @ git+https://github.com/deltavram-org/subbit-runtime.git@v0.4.0"
+    default: "subbit-runtime==0.4.1"
   deltavram_pkg:
     description: Installable package spec for deltavram
-    default: "deltavram @ git+https://github.com/deltavram-org/deltavram.git@v0.2.0"
+    default: "deltavram==0.2.2"
 
 resources:
   jobs:

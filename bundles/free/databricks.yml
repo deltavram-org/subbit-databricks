@@ -1,0 +1,47 @@
+bundle:
+  name: subbit-databricks-free
+
+variables:
+  catalog:
+    default: workspace
+  schema:
+    default: subbit_telemetry
+  volume_root:
+    default: /Volumes/workspace/subbit_telemetry/artifacts
+  subbit_databricks_pkg:
+    default: "subbit-databricks==0.2.1"
+
+resources:
+  jobs:
+    subbit_medallion_serverless_job:
+      name: "[${bundle.target}] subbit-databricks Serverless Medallion ETL"
+      environments:
+        - environment_key: serverless_env
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ${var.subbit_databricks_pkg}
+      tasks:
+        - task_key: medallion_etl
+          environment_key: serverless_env
+          python_wheel_task:
+            package_name: subbit_databricks
+            entry_point: subbit-dbx-etl
+            parameters:
+              - "--mode"
+              - "autoloader"
+              - "--streams"
+              - "deltavram_stream_runs,kernel_layer_benchmarks,e2e_decode_benchmarks"
+              - "--bronze-root"
+              - "${var.volume_root}/bronze"
+              - "--checkpoint-root"
+              - "${var.volume_root}/_checkpoints"
+              - "--catalog"
+              - "${var.catalog}"
+              - "--schema"
+              - "${var.schema}"
+
+targets:
+  free:
+    mode: development
+    default: true
