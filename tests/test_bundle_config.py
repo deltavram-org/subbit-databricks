@@ -64,3 +64,16 @@ def test_parse_streams_arg_validation() -> None:
     )
     with pytest.raises(ValueError, match="Unknown stream"):
         parse_streams_arg("deltavram_stream_runs,invalid_stream")
+
+
+def test_free_serverless_bundle_contract() -> None:
+    free_path = BUNDLE_PATH.parent / "bundles" / "free" / "databricks.yml"
+    cfg = yaml.safe_load(free_path.read_text(encoding="utf-8"))
+    assert cfg["bundle"]["name"] == "subbit-databricks-free"
+    assert "free" in cfg["targets"]
+    job = cfg["resources"]["jobs"]["subbit_medallion_serverless_job"]
+    assert job["environments"][0]["spec"]["environment_version"] == "4"
+    task = job["tasks"][0]
+    assert "new_cluster" not in task
+    assert task["environment_key"] == "serverless_env"
+    assert task["python_wheel_task"]["entry_point"] == "subbit-dbx-etl"
