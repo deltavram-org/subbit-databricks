@@ -31,7 +31,7 @@ resources:
               - "--mode"
               - "autoloader"
               - "--streams"
-              - "deltavram_stream_runs,kernel_layer_benchmarks,e2e_decode_benchmarks"
+              - "deltavram_stream_runs,kernel_layer_benchmarks,e2e_decode_benchmarks,hf_ptq_runs"
               - "--bronze-root"
               - "${var.volume_root}/bronze"
               - "--checkpoint-root"
