@@ -31,6 +31,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Cache Ivy/Delta JARs
+        uses: actions/cache@v4
+        with:
+          path: ~/.ivy2.5.2
+          key: ivy-delta-${{ runner.os }}-${{ hashFiles('pyproject.toml', '.github/workflows/*.yml') }}
+          restore-keys: |
+            ivy-delta-${{ runner.os }}-
+
       - name: Install CPU PyTorch, subbit-runtime, and test dependencies
         run: |
           python -m pip install --upgrade pip
